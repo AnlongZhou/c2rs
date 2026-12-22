@@ -1,0 +1,8 @@
+A C to Rust Transpiler:
+  Features:
+   - Declare variables
+   - Basic arithmetic + - * /
+   - Condition statements (if/else)
+   - Loop statements (for/while)
+   - Print content to the screen
+   - Comments

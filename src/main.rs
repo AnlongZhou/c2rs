@@ -1,134 +1,77 @@
-use crate::Token::IntKeyword;
+mod ast;
+mod codegen;
+mod lexer;
+mod parser;
 
-#[derive(Debug, PartialEq, Clone)]
-pub enum Token {
-    OpenBrace,
-    CloseBrace,
-    OpenParenthesis,
-    CloseParenthesis,
-    Semicolon,
-    IntKeyword,
-    ReturnKeyword,
-    Identifier(String),
-    IntLiteral(i64),
+use std::env;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+
+use codegen::Codegen;
+use lexer::Lexer;
+use parser::Parser;
+
+fn usage() -> &'static str {
+    "Usage: c2rs [INPUT.c] [-o OUTPUT.rs]\n\nTranspile a supported subset of C to Rust. Reads stdin when INPUT.c is omitted.\n"
 }
 
-pub struct Lexer {
-    input: Vec<char>,
-    position: usize,
-}
+fn run() -> Result<(), String> {
+    let mut input_path: Option<PathBuf> = None;
+    let mut output_path: Option<PathBuf> = None;
+    let mut args = env::args().skip(1);
 
-impl Lexer {
-    pub fn new(source: &str) -> Self {
-        Self {
-            input: source.chars().collect(),
-            position: 0,
-        }
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.input.get(self.position).copied()
-    }
-
-    fn advance(&mut self) -> Option<char> {
-        let ch = self.peek()?;
-        self.position += 1;
-        Some(ch)
-    }
-
-    fn read_identifier_and_keyword(&mut self) -> Token {
-        let mut word = String::new();
-
-        while let Some(ch) = self.peek() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                word.push(self.advance().unwrap());
-            } else {
-                break;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print!("{}", usage());
+                return Ok(());
             }
-        }
-
-        match word.as_str() {
-            "int" => Token::IntKeyword,
-            "return" => Token::ReturnKeyword,
-            _ => Token::Identifier(word),
-        }
-    }
-
-    fn read_integer(&mut self) -> Result<Token, String> {
-        let mut num_str = String::new();
-
-        while let Some(ch) = self.peek() {
-            if ch.is_ascii_digit() {
-                num_str.push(self.advance().unwrap());
-            } else {
-                break;
+            "-o" | "--output" => {
+                let path = args.next().ok_or("Missing path after -o/--output")?;
+                output_path = Some(PathBuf::from(path));
             }
-        }
-
-        match num_str.parse::<i64>() {
-            Ok(number) => Ok(Token::IntLiteral(number)),
-            Err(e) => Err(format!("Invalid integer '{}': {}", num_str, e)),
-        }
-    }
-    pub fn tokenize(&mut self) -> Result<Vec<Token>, String> {
-        let mut tokens = Vec::new();
-
-        while let Some(ch) = self.peek() {
-            if ch.is_whitespace() {
-                self.advance();
-                continue;
+            _ if arg.starts_with('-') && arg != "-" => {
+                return Err(format!("Unknown option: {}\n{}", arg, usage()));
             }
-
-            let token = match ch {
-                '{' => {
-                    self.advance();
-                    Token::OpenBrace
-                }
-                '}' => {
-                    self.advance();
-                    Token::CloseBrace
-                }
-                '(' => {
-                    self.advance();
-                    Token::OpenParenthesis
-                }
-                ')' => {
-                    self.advance();
-                    Token::CloseParenthesis
-                }
-                ';' => {
-                    self.advance();
-                    Token::Semicolon
-                }
-                c if c.is_ascii_alphabetic() => self.read_identifier_and_keyword(),
-                c if c.is_ascii_digit() => self.read_integer()?,
-                _ => {
-                    return Err(format!(
-                        "Unexpected character '{}' at position {}",
-                        ch, self.position
-                    ));
-                }
-            };
-
-            tokens.push(token);
+            _ if input_path.is_none() => input_path = Some(PathBuf::from(arg)),
+            _ => return Err(format!("Unexpected argument: {}\n{}", arg, usage())),
         }
-
-        Ok(tokens)
     }
+
+    let source = if let Some(path) = &input_path {
+        fs::read_to_string(path)
+            .map_err(|e| format!("Could not read '{}': {}", path.display(), e))?
+    } else {
+        let mut source = String::new();
+        io::stdin()
+            .read_to_string(&mut source)
+            .map_err(|e| format!("Could not read stdin: {}", e))?;
+        source
+    };
+
+    let tokens = Lexer::new(&source)
+        .tokenize_spanned()
+        .map_err(|e| format!("Lexer error: {}", e))?;
+    let program = Parser::new(tokens)
+        .parse_program()
+        .map_err(|e| format!("Parser error: {}", e))?;
+    let rust = Codegen::new().generate(&program);
+
+    if let Some(path) = output_path {
+        fs::write(&path, rust)
+            .map_err(|e| format!("Could not write '{}': {}", path.display(), e))?;
+    } else {
+        io::stdout()
+            .write_all(rust.as_bytes())
+            .map_err(|e| format!("Could not write stdout: {}", e))?;
+    }
+    Ok(())
 }
 
 fn main() {
-    let code = "int main() { return 42; }";
-    let mut lex = Lexer::new(code);
-
-    match lex.tokenize() {
-        Ok(tokens) => {
-            for token in tokens {
-                println!("{:?}", token);
-            }
-        }
-        Err(err) => {
-            eprintln!("Lexer Error: {}", err);
-        }
+    if let Err(error) = run() {
+        eprintln!("c2rs: {}", error);
+        std::process::exit(1);
     }
 }
